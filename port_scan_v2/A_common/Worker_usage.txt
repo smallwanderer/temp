@@ -1,0 +1,85 @@
+[A안] Worker 에서 CPortSearch 사용하기
+========================================
+
+Worker 의 SearchPort / CheckPort 는 이름과 인자를 그대로 두고, 안에서 CPortSearch 를 부릅니다.
+그래서 SearchPort / CheckPort 를 부르는 기존 코드는 고칠 필요가 없습니다.
+
+
+------------------------------------------------------------
+1. UpgradeWorker.h
+------------------------------------------------------------
+// 파일 위쪽
+#include "PortSearch.h"
+
+// 멤버 변수 추가
+	CPortSearch m_portSearch;      // Worker 전용 (Dlg 의 것과 별개 객체)
+
+// 아래 선언과 멤버는 CPortSearch 로 옮겨졌으므로 지워도 됩니다
+	void PreSearchISAT30Data();
+	void PreSearchFTDI();          // 기존에도 호출하는 곳이 없었음
+	void SearchFTDI(unsigned int repeat_count);
+	void FullSearchFTDI();         // 기존에도 실행되지 않던 코드 (return 0; 뒤)
+	void EnumerateKey(HKEY hParentKey, TCHAR *pszKeyName);
+	void EnumerateKey2(HKEY hParentKey, TCHAR *pszKeyName);
+	CArray < CString, CString & > m_strFTDIPortInfo;
+	CArray < CString, CString & > m_strFTDIPortPathInfo;
+	wchar_t FTDIPortInfo[MAX_PORT_NUM][PORT_NAME_LEN];   // 기존에도 쓰이지 않았음
+
+// 그대로 두는 것
+	wchar_t *pcPort[MAX_PORT_NUM], PortInfo[MAX_PORT_NUM][PORT_NAME_LEN];
+	CArray < port_info_s, port_info_s & > m_port_info;
+
+
+------------------------------------------------------------
+2. UpgradeWorker.cpp
+------------------------------------------------------------
+기존 SearchPort, CheckPort 를 아래로 교체하고,
+PreSearchISAT30Data, PreSearchFTDI, SearchFTDI, FullSearchFTDI,
+EnumerateKey, EnumerateKey2 함수 본문은 지웁니다.
+
+int CUpgradeWorker::SearchPort(wchar_t *pcPort[MAX_PORT_NUM])
+{
+    m_port_info.RemoveAll();        // [수정] 검색할 때마다 초기화
+
+    m_portSearch.SearchPort();
+
+    // 기존과 같음: FTDI 장치 경로를 하나도 못 찾으면 0
+    if (m_portSearch.m_strFTDIPortPathInfo.GetCount() == 0)
+        return 0;
+
+    // 기존과 같음: pcPort[] / PortInfo[] 에는 SERIALCOMM 의 모든 포트
+    int nPortCnt = (int)m_portSearch.m_strPortInfo.GetCount();
+    if (nPortCnt > MAX_PORT_NUM)
+        nPortCnt = MAX_PORT_NUM;    // [수정] 배열 범위 보호
+    for (int i = 0; i < nPortCnt; i++)
+    {
+        wcscpy_s(PortInfo[i], PORT_NAME_LEN, m_portSearch.m_strPortInfo[i]);
+        pcPort[i] = PortInfo[i];
+    }
+
+    // 기존과 같음: m_port_info 에는 업그레이드 대상 포트만
+    for (int i = 0; i < (int)m_portSearch.m_strFoundPort.GetCount(); i++)
+    {
+        port_info_s test;
+        test.use_flag = false;
+        test.strPort = m_portSearch.m_strFoundPort[i];
+        DEBUG_CSTR_STRs("found match FTDI-current port %s port\n", test.strPort);
+        test.BaudRate = 0;
+        memset(&test.info, 0, sizeof(test.info));
+        m_port_info.Add(test);
+    }
+
+    int ret_value = m_port_info.GetCount();
+    DEBUG_CSTR_STRs("search complete %d port\n", ret_value);
+    return ret_value;
+}
+
+BOOL CUpgradeWorker::CheckPort(CString & strPort)
+{
+    BOOL bFound = m_portSearch.CheckPort(strPort);
+    if (bFound)
+        DEBUG_CSTR_STRs("%s port 가 인식되었음 ^  ^\n", strPort);
+    else
+        DEBUG_CSTR_STRs("%s port 가 없음 ㅠ  ㅠ\n", strPort);
+    return bFound;
+}

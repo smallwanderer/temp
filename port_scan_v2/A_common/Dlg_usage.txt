@@ -1,0 +1,126 @@
+[A안] Dlg 에서 CPortSearch 사용하기 (콤보박스 없음)
+=====================================================
+
+동작
+  - 프로그램 시작 시 1회 검색
+  - COM 포트 추가/제거 시 500ms 기다렸다가 1회 검색 (연속으로 오면 마지막 이벤트 기준)
+  - 업그레이드 중(m_bUpgradeProgress == true)에는 검색하지 않음
+  - 업그레이드가 끝나면 1회 다시 검색
+  - 결과는 m_portSearch.m_strFoundPort 에 들어 있고, 상태 문구(m_cCurStatus)에 표시
+
+프로젝트에 PortSearch.h / PortSearch.cpp 추가
+
+
+------------------------------------------------------------
+1. ISAT3_UPGRADERDlg.h
+------------------------------------------------------------
+// 파일 위쪽
+#include "PortSearch.h"
+
+// protected 메시지 핸들러 목록 (DECLARE_MESSAGE_MAP() 위)
+	afx_msg BOOL OnDeviceChange(UINT nEventType, DWORD_PTR dwData);
+
+// private 영역
+	enum { IDT_PORT_SEARCH = 0x5100 };   // project_define.h 의 타이머 ID 와 겹치지 않는 값으로
+	CPortSearch m_portSearch;            // Dlg 전용 (Worker 의 것과 별개 객체)
+	void AutoSearchPort();
+
+
+------------------------------------------------------------
+2. ISAT3_UPGRADERDlg.cpp
+------------------------------------------------------------
+// (1) 파일 위쪽 include
+#include <dbt.h>
+
+// (2) BEGIN_MESSAGE_MAP 안
+	ON_WM_DEVICECHANGE()
+
+// (3) OnInitDialog : ReadRegistry(); 다음 줄
+	AutoSearchPort();     // 시작 시 1회 검색
+
+// (4) OnTimer 의 switch 에 case 추가
+		case IDT_PORT_SEARCH:
+			KillTimer(IDT_PORT_SEARCH);
+			if (m_bUpgradeProgress == false)
+				AutoSearchPort();
+			break;
+
+// (5) OnWndThreadEnd 맨 앞 (업그레이드 완료)
+	m_bUpgradeProgress = false;
+	SetTimer(IDT_PORT_SEARCH, 500, NULL);    // 업그레이드 중 놓친 연결/제거 반영
+
+// (6) OnWndThreadBtnCtrl (실패/중단으로 버튼이 다시 켜질 때)
+	//   if(wParam == 1)m_nProcessNow = false;
+	// 를 아래로 교체
+	if(wParam == 1)
+	{
+		m_nProcessNow = false;
+		m_bUpgradeProgress = false;
+		SetTimer(IDT_PORT_SEARCH, 500, NULL);
+	}
+	※ 이 함수 위 주석은 "wParam 1 = 시작" 이지만 실제 코드는 wParam 1 일 때 버튼을 켜고
+	  m_nProcessNow = false 로 만들기 때문에 "끝났음" 으로 보고 작성했습니다.
+	  Worker 가 업그레이드 도중에도 wParam 1 을 보낸다면 (6) 은 빼세요.
+
+// (7) 새 함수 2개 (파일 아무 곳에)
+
+// 장치 변경 알림. Windows 가 모든 최상위 창에 SendMessage 로 보내므로
+// 여기서는 타이머만 걸고 바로 반환합니다.
+BOOL CISAT3_UPGRADERDlg::OnDeviceChange(UINT nEventType, DWORD_PTR dwData)
+{
+	if (nEventType == DBT_DEVICEARRIVAL || nEventType == DBT_DEVICEREMOVECOMPLETE)
+	{
+		PDEV_BROADCAST_HDR pHdr = (PDEV_BROADCAST_HDR)dwData;
+		if (pHdr != NULL && pHdr->dbch_devicetype == DBT_DEVTYP_PORT)
+		{
+			if (m_bUpgradeProgress == false)    // 업그레이드 중에는 Worker 가 처리
+			{
+				// 같은 ID 로 SetTimer 하면 기존 타이머가 처음부터 다시 시작됨
+				// -> 장치가 연속으로 꽂혀도 마지막 이벤트 500ms 뒤에 한 번만 검색
+				SetTimer(IDT_PORT_SEARCH, 500, NULL);
+			}
+		}
+	}
+	return TRUE;
+}
+
+// 포트 검색 후 상태 문구에 표시
+void CISAT3_UPGRADERDlg::AutoSearchPort()
+{
+	int nCount = m_portSearch.SearchPort();
+
+	CString s;
+	if (nCount == 0)
+	{
+		s = _T("장치를 연결해 주세요.");
+	}
+	else
+	{
+		s.Format(_T("연결된 장치 %d개 : "), nCount);
+		for (int i = 0; i < nCount; i++)
+		{
+			if (i > 0)
+				s += _T(", ");
+			s += m_portSearch.m_strFoundPort[i];
+		}
+	}
+	m_cCurStatus.SetWindowText(s);
+}
+
+
+------------------------------------------------------------
+3. 검색 결과 쓰는 법
+------------------------------------------------------------
+	m_portSearch.m_strFoundPort.GetCount()   // 찾은 포트 개수
+	m_portSearch.m_strFoundPort[0]           // 첫 번째 포트 이름 (예: "COM5")
+	m_portSearch.CheckPort(strPort)          // 그 포트가 지금도 있는지 확인
+
+예) Start 버튼에서 장치가 1개일 때 그 포트를 쓰려면
+	if (m_portSearch.m_strFoundPort.GetCount() == 1)
+	{
+		CString strPort = m_portSearch.m_strFoundPort[0];
+		if (m_portSearch.CheckPort(strPort))
+		{
+			// strPort 를 Worker 로 넘김 (보레이트 결정 방식에 맞춰)
+		}
+	}

@@ -1,0 +1,126 @@
+[B안] Dlg 가 검색 코드를 따로 가지는 방식 (콤보박스 없음)
+==========================================================
+
+동작은 A안과 같습니다.
+  - 프로그램 시작 시 1회 검색
+  - COM 포트 추가/제거 시 500ms 기다렸다가 1회 검색
+  - 업그레이드 중에는 검색하지 않음, 끝나면 1회 다시 검색
+  - 결과는 Dlg 의 m_strFoundPort 에 들어 있고, 상태 문구(m_cCurStatus)에 표시
+
+차이: CPortSearch 클래스 없이, Worker 와 같은 이름의 함수/변수를 Dlg 멤버로 가집니다.
+      검색 코드 본문은 ISAT3_UPGRADERDlg_PortSearch.cpp 에 있습니다 (프로젝트에 추가).
+
+
+------------------------------------------------------------
+1. ISAT3_UPGRADERDlg.h
+------------------------------------------------------------
+// protected 메시지 핸들러 목록 (DECLARE_MESSAGE_MAP() 위)
+	afx_msg BOOL OnDeviceChange(UINT nEventType, DWORD_PTR dwData);
+
+// private 영역
+	enum { IDT_PORT_SEARCH = 0x5100 };   // project_define.h 의 타이머 ID 와 겹치지 않는 값으로
+	void AutoSearchPort();
+
+	// ---- 포트 검색 (Worker 와 같은 이름, Dlg 전용) ----
+	int  SearchPort();
+	BOOL CheckPort(CString & strPort);
+	void PreSearchISAT30Data();
+	void SearchFTDI(unsigned int repeat_count);
+	void EnumerateKey(HKEY hParentKey, TCHAR *pszKeyName);
+	void EnumerateKey2(HKEY hParentKey, TCHAR *pszKeyName);
+	CStringArray m_strPortInfo;          // Worker 의 PortInfo[][] + nPortCnt 에 해당
+	CStringArray m_strFTDIPortPathInfo;  // Worker 와 같음
+	CStringArray m_strFTDIPortInfo;      // Worker 와 같음
+	CStringArray m_strFoundPort;         // Worker 의 m_port_info[].strPort 에 해당 (최종 결과)
+
+
+------------------------------------------------------------
+2. ISAT3_UPGRADERDlg.cpp
+------------------------------------------------------------
+A안 Dlg_usage.txt 의 "2." 와 같습니다. 다른 점은 AutoSearchPort 한 곳뿐입니다.
+
+// (1) 파일 위쪽 include
+#include <dbt.h>
+
+// (2) BEGIN_MESSAGE_MAP 안
+	ON_WM_DEVICECHANGE()
+
+// (3) OnInitDialog : ReadRegistry(); 다음 줄
+	AutoSearchPort();
+
+// (4) OnTimer 의 switch 에 case 추가
+		case IDT_PORT_SEARCH:
+			KillTimer(IDT_PORT_SEARCH);
+			if (m_bUpgradeProgress == false)
+				AutoSearchPort();
+			break;
+
+// (5) OnWndThreadEnd 맨 앞
+	m_bUpgradeProgress = false;
+	SetTimer(IDT_PORT_SEARCH, 500, NULL);
+
+// (6) OnWndThreadBtnCtrl
+	if(wParam == 1)
+	{
+		m_nProcessNow = false;
+		m_bUpgradeProgress = false;
+		SetTimer(IDT_PORT_SEARCH, 500, NULL);
+	}
+
+// (7) 새 함수 2개
+
+BOOL CISAT3_UPGRADERDlg::OnDeviceChange(UINT nEventType, DWORD_PTR dwData)
+{
+	if (nEventType == DBT_DEVICEARRIVAL || nEventType == DBT_DEVICEREMOVECOMPLETE)
+	{
+		PDEV_BROADCAST_HDR pHdr = (PDEV_BROADCAST_HDR)dwData;
+		if (pHdr != NULL && pHdr->dbch_devicetype == DBT_DEVTYP_PORT)
+		{
+			if (m_bUpgradeProgress == false)
+				SetTimer(IDT_PORT_SEARCH, 500, NULL);
+		}
+	}
+	return TRUE;
+}
+
+void CISAT3_UPGRADERDlg::AutoSearchPort()
+{
+	int nCount = SearchPort();          // A안: m_portSearch.SearchPort()
+
+	CString s;
+	if (nCount == 0)
+	{
+		s = _T("장치를 연결해 주세요.");
+	}
+	else
+	{
+		s.Format(_T("연결된 장치 %d개 : "), nCount);
+		for (int i = 0; i < nCount; i++)
+		{
+			if (i > 0)
+				s += _T(", ");
+			s += m_strFoundPort[i];      // A안: m_portSearch.m_strFoundPort[i]
+		}
+	}
+	m_cCurStatus.SetWindowText(s);
+}
+
+
+------------------------------------------------------------
+3. Worker (B안에서는 그대로 두지만, 아래는 고치길 권장)
+------------------------------------------------------------
+B안은 Worker 검색 코드를 그대로 쓰므로 Worker 의 버그도 그대로 남습니다.
+ISAT3_UPGRADERDlg_PortSearch.cpp 에서 [수정] 표시된 곳을 Worker 에도 똑같이 적용하면 됩니다.
+특히 아래 두 가지는 동작에 영향이 있습니다.
+
+	(1) CheckPort 앞부분 비교 : COM1 을 기다리는데 COM10~COM19 가 있으면 TRUE
+		if(_tcsncmp(szBuffer, pOri , strPortLen) == 0)
+		->
+		if(_tcsicmp(szBuffer, strPort) == 0)
+
+	(2) SearchPort 맨 앞에 초기화 : 안 하면 검색할 때마다 목록이 중복으로 쌓임
+		m_port_info.RemoveAll();
+		m_strFTDIPortInfo.RemoveAll();
+		m_strFTDIPortPathInfo.RemoveAll();
+
+	키 닫기(RegCloseKey) 수정은 앞에서 드린 CheckPort 수정본과 같습니다.
