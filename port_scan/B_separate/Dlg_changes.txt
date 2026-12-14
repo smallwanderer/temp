@@ -1,0 +1,83 @@
+[B안] 기존 Dlg 파일에 넣을 내용
+==================================
+
+새 파일 1개를 프로젝트에 추가합니다.
+  - ISAT3_UPGRADERDlg_PortScan.cpp   (검색 코드 + Dlg 멤버 함수)
+
+Worker 코드는 바꾸지 않아도 동작합니다.
+다만 Worker 의 CheckPort 앞부분 비교 버그는 B안에서도 그대로 남으므로
+아래 "4. Worker 최소 수정" 은 꼭 적용하길 권장합니다.
+
+
+------------------------------------------------------------
+1. 리소스 (IDD_UPGRADER_DIALOG)
+------------------------------------------------------------
+- Combo Box 추가: ID = IDC_COMBO_PORT
+  - Type: Drop List
+  - Sort: False
+  - 드롭다운 높이는 리소스 편집기에서 넉넉히
+- SaveBaseLayout() 의 controlIDs 에 IDC_COMBO_PORT 추가
+
+
+------------------------------------------------------------
+2. ISAT3_UPGRADERDlg.h
+------------------------------------------------------------
+// (1) protected 메시지 핸들러 목록 (DECLARE_MESSAGE_MAP() 위)
+	afx_msg BOOL OnDeviceChange(UINT nEventType, DWORD_PTR dwData);
+
+// (2) private 영역
+	// ---- 포트 자동 검색 ----
+	enum { IDT_PORT_RESCAN = 0x5100 };   // 기존 타이머 ID 와 겹치지 않게
+	enum { PORT_RESCAN_DELAY_MS = 500, PORT_RESCAN_MAX_WAIT_MS = 2000 };
+	CComboBox    m_cPortCombo;
+	CStringArray m_portList;            // Dlg 전용 목록 (Worker 의 m_port_info 와 별개)
+	bool         m_bRescanPending;
+	DWORD        m_dwRescanFirstTick;
+	void RequestPortRescan();
+	void OnPortRescanTimer();
+	void RefreshPortList(bool bForceUpdateUI = false);
+	void UpdatePortCombo(const CString& strKeepSelection);
+	void SetUpgradeBusy(bool bBusy);
+	BOOL IsPortPresent(const CString& strPort) const;
+
+// (3) public 영역
+	BOOL GetSelectedPort(CString& strPort) const;
+
+
+------------------------------------------------------------
+3. ISAT3_UPGRADERDlg.cpp
+------------------------------------------------------------
+A안의 Dlg_changes.txt "3. ISAT3_UPGRADERDlg.cpp" 의 (1) ~ (8) 과 완전히 같습니다.
+
+	생성자:            , m_bRescanPending(false) , m_dwRescanFirstTick(0)
+	DoDataExchange:    DDX_Control(pDX, IDC_COMBO_PORT, m_cPortCombo);
+	메시지 맵:          ON_WM_DEVICECHANGE()
+	OnInitDialog:      ReadRegistry(); 다음에  RefreshPortList(true);
+	OnTimer:           case IDT_PORT_RESCAN: OnPortRescanTimer(); break;
+	OnBnClickedBtnStart:  m_bUpgradeProgress = true;  ->  SetUpgradeBusy(true);
+	OnWndThreadEnd 맨 앞:  SetUpgradeBusy(false);
+	OnWndThreadBtnCtrl:   if(wParam == 1) { m_nProcessNow = false; SetUpgradeBusy(false); }
+
+(선택) Start 직전 확인은 A안과 같고, CPortScanner::Exists(strPort) 대신
+IsPortPresent(strPort) 를 쓰면 됩니다.
+
+
+------------------------------------------------------------
+4. Worker 최소 수정 (권장)
+------------------------------------------------------------
+B안은 Worker 검색 코드를 그대로 두므로, CheckPort 의 아래 줄만이라도 고치세요.
+COM1 을 기다리는데 COM10~COM19 가 있으면 COM1 이 돌아온 것으로 잘못 판단합니다.
+
+	// 기존
+	if(_tcsncmp(szBuffer, pOri , strPortLen) == 0)
+	// 수정 (이름 전체를 대소문자 무시로 비교)
+	if(_tcsicmp(szBuffer, (LPCTSTR)strPort) == 0)
+
+같이 고치면 좋은 것 (CheckPort, SearchPort 둘 다 해당)
+	- RegOpenKeyEx 의 KEY_ALL_ACCESS -> KEY_READ
+	- return TRUE 앞에서 RegCloseKey(h_CommKey) 호출 (현재 핸들 누수)
+	- RegCloseKey 는 RegOpenKeyEx 가 성공했을 때만 (if 블록 안으로 이동)
+	- strPort.GetBuffer(0) 대신 (LPCTSTR)strPort 사용
+	- SearchPort 시작 시 m_port_info / m_strFTDIPortInfo / m_strFTDIPortPathInfo 의 RemoveAll()
+
+OnDeviceChange 정리(재연결 처리 함수로 묶기)는 A안의 Worker_changes.txt "3." 과 같습니다.

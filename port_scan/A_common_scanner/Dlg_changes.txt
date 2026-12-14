@@ -1,0 +1,115 @@
+[A안] 기존 Dlg 파일에 넣을 내용
+==================================
+
+새 파일 3개를 프로젝트에 추가합니다.
+  - PortScanner.h
+  - PortScanner.cpp
+  - ISAT3_UPGRADERDlg_PortScan.cpp
+
+그다음 기존 파일을 아래처럼 고칩니다.
+
+
+------------------------------------------------------------
+1. 리소스 (IDD_UPGRADER_DIALOG)
+------------------------------------------------------------
+- Combo Box 추가: ID = IDC_COMBO_PORT
+  - Type: Drop List
+  - Sort: False   (코드에서 COM 번호 순으로 넣음)
+  - 드롭다운 높이는 리소스 편집기에서 아래로 넉넉히 늘려 두기
+- DPI 레이아웃을 쓰고 있으므로 SaveBaseLayout() 의 controlIDs 에 IDC_COMBO_PORT 추가
+
+
+------------------------------------------------------------
+2. ISAT3_UPGRADERDlg.h
+------------------------------------------------------------
+// (1) 파일 위쪽 include
+#include "PortScanner.h"
+
+// (2) protected 메시지 핸들러 목록 (DECLARE_MESSAGE_MAP() 위)
+	afx_msg BOOL OnDeviceChange(UINT nEventType, DWORD_PTR dwData);
+
+// (3) private 영역
+	// ---- 포트 자동 검색 ----
+	// 타이머 ID 는 project_define.h 의 IDT_DEV_MODE_SET 등과 겹치지 않는 값으로
+	enum { IDT_PORT_RESCAN = 0x5100 };
+	enum { PORT_RESCAN_DELAY_MS = 500, PORT_RESCAN_MAX_WAIT_MS = 2000 };
+	CComboBox     m_cPortCombo;
+	CPortScanList m_portList;          // Dlg 전용 목록 (Worker 의 m_port_info 와 별개)
+	bool          m_bRescanPending;
+	DWORD         m_dwRescanFirstTick;
+	void RequestPortRescan();
+	void OnPortRescanTimer();
+	void RefreshPortList(bool bForceUpdateUI = false);
+	void UpdatePortCombo(const CString& strKeepSelection);
+	void SetUpgradeBusy(bool bBusy);
+
+// (4) public 영역
+	BOOL GetSelectedPort(CString& strPort) const;
+
+
+------------------------------------------------------------
+3. ISAT3_UPGRADERDlg.cpp
+------------------------------------------------------------
+// (1) 생성자 초기화 목록에 추가
+	, m_bRescanPending(false)
+	, m_dwRescanFirstTick(0)
+
+// (2) DoDataExchange 에 추가
+	DDX_Control(pDX, IDC_COMBO_PORT, m_cPortCombo);
+
+// (3) BEGIN_MESSAGE_MAP 안에 추가
+	ON_WM_DEVICECHANGE()
+
+// (4) OnInitDialog: ReadRegistry(); 다음 줄에 추가
+	RefreshPortList(true);    // 시작 시 1회 검색 (목록이 비어 있어도 상태 문구 표시)
+
+// (5) OnTimer 의 switch 에 case 추가
+		case IDT_PORT_RESCAN:
+			OnPortRescanTimer();
+			break;
+
+// (6) OnBnClickedBtnStart
+	//   m_bUpgradeProgress = true;
+	// 를 아래로 교체
+	SetUpgradeBusy(true);
+
+// (7) OnWndThreadEnd 맨 앞에 추가 (완료)
+	SetUpgradeBusy(false);
+
+// (8) OnWndThreadBtnCtrl (실패/중단으로 버튼이 다시 켜질 때)
+	//   if(wParam == 1)m_nProcessNow = false;
+	// 를 아래로 교체
+	if(wParam == 1)
+	{
+		m_nProcessNow = false;
+		SetUpgradeBusy(false);
+	}
+
+	※ 이 함수 위 주석은 "wParam 1 = 시작, 버튼 disable" 인데 실제 코드는
+	  wParam 1 일 때 버튼을 켜고(CtrlBtn(true)) m_nProcessNow = false 로 만듭니다.
+	  코드 기준으로 "wParam 1 = 끝났음" 으로 보고 작성했습니다.
+	  만약 Worker 가 업그레이드 도중에도 wParam 1 을 보낸다면 (8) 은 빼고 (7) 만 쓰세요.
+
+
+------------------------------------------------------------
+4. (선택) Start 버튼과 연결
+------------------------------------------------------------
+선택된 포트를 Worker 에 어떻게 넘길지는 Worker 의 시작 흐름(현재는 Worker 가
+직접 SearchPort 를 함, 보레이트 결정 방식 등)에 따라 달라서 기존 흐름은 그대로 두었습니다.
+시작 전에 확인만 하려면 OnBnClickedBtnStart2 맨 앞에 아래를 넣으면 됩니다.
+
+	CString strPort;
+	if (!GetSelectedPort(strPort))
+	{
+		AfxMessageBox(m_portList.GetSize() == 0
+			? _T("연결된 장치가 없습니다.")
+			: _T("업그레이드할 포트를 선택해 주세요."), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	if (!CPortScanner::Exists(strPort))   // 마지막 검색 이후 빠졌을 수 있음
+	{
+		RefreshPortList();
+		AfxMessageBox(_T("선택한 포트가 연결되어 있지 않습니다."), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	// 이후 strPort 를 Worker 로 넘기는 코드 (예: SetPortNumber(strPort, 보레이트))

@@ -1,0 +1,116 @@
+[A안] Worker 를 CPortScanner 로 바꾸기
+========================================
+
+Worker 도 같은 검색 코드를 쓰게 하면, 기존 Worker 검색 코드의 버그가 한 번에 정리됩니다.
+  - CheckPort 앞부분 비교 버그 (COM1 을 기다리는데 COM10 이 있으면 TRUE)
+  - 레지스트리 키 누수 / 열지 않은 키 닫기
+  - KEY_ALL_ACCESS (관리자 권한 없으면 실패)
+  - 검색할 때마다 목록이 중복으로 쌓임 (RemoveAll 없음)
+  - PortInfo 배열 범위 검사 없음, 레지스트리 문자열 널 종료 없음
+
+UpgradeWorker.cpp 위쪽에  #include "PortScanner.h"  추가
+
+
+------------------------------------------------------------
+1. CheckPort 교체
+------------------------------------------------------------
+BOOL CUpgradeWorker::CheckPort(CString & strPort)
+{
+    const BOOL bFound = CPortScanner::Exists(strPort);
+    if (bFound)
+        DEBUG_CSTR_STRs("%s port 가 인식되었음 ^  ^\n", strPort);
+    else
+        DEBUG_CSTR_STRs("%s port 가 없음 ㅠ  ㅠ\n", strPort);
+    return bFound;
+}
+
+
+------------------------------------------------------------
+2. SearchPort 교체
+------------------------------------------------------------
+int CUpgradeWorker::SearchPort(wchar_t *pcPort[MAX_PORT_NUM])
+{
+    m_port_info.RemoveAll();                 // 매번 새로 만듦
+
+    CPortScanList found;                     // Worker 자신의 지역 변수
+    CPortScanner::ScanTargetPorts(found);
+
+    int nCount = (int)found.GetSize();
+    if (nCount > MAX_PORT_NUM)
+        nCount = MAX_PORT_NUM;               // 배열 범위 보호
+
+    for (int i = 0; i < nCount; ++i)
+    {
+        wcscpy_s(PortInfo[i], PORT_NAME_LEN, (LPCTSTR)found[i].strPort);
+        pcPort[i] = PortInfo[i];
+
+        port_info_s info;
+        info.use_flag = false;
+        info.strPort  = found[i].strPort;
+        info.BaudRate = 0;
+        memset(&info.info, 0, sizeof(info.info));
+        m_port_info.Add(info);
+
+        DEBUG_CSTR_STRs("found match FTDI-current port %s port\n", found[i].strPort);
+    }
+
+    const int ret_value = (int)m_port_info.GetCount();
+    DEBUG_CSTR_STRs("search complete %d port\n", ret_value);
+    return ret_value;
+}
+
+※ 달라지는 점
+  - 기존: pcPort[] 에는 SERIALCOMM 의 "모든" 포트가 들어갔음
+    변경: pcPort[] 에는 "업그레이드 대상" 포트만 들어감 (m_port_info 와 같은 순서)
+    pcPort 를 다른 곳에서 쓰고 있다면 그 코드를 확인하세요.
+  - 기존: services\FTSER2K_AP_ISAT30 아래 "모든 하위 키"의 값을 인스턴스 경로로 봄
+    변경: services\FTSER2K_AP_ISAT30\Enum 의 숫자 이름 값("0","1",...)만 봄
+    (Windows 가 지금 연결된 장치를 기록하는 표준 위치. 정상 환경에서는 결과가 같음)
+  - 결과가 COM 번호 순으로 정렬됨
+
+아래 함수와 변수는 더 이상 쓰이지 않으므로 지워도 됩니다.
+  PreSearchISAT30Data, PreSearchFTDI, SearchFTDI, FullSearchFTDI,
+  EnumerateKey, EnumerateKey2, m_strFTDIPortInfo, m_strFTDIPortPathInfo, FTDIPortInfo
+
+
+------------------------------------------------------------
+3. OnDeviceChange 정리 (A/B 공통으로 권장)
+------------------------------------------------------------
+재연결 처리를 한 함수로 묶어서 DEVNODES_CHANGED 와 DEVICEARRIVAL 의
+처리 차이(m_nATRetryCount 초기화 누락)를 없앱니다.
+
+// 헤더에 선언 추가:  void OnTargetPortReconnected();
+
+void CUpgradeWorker::OnTargetPortReconnected()
+{
+    KILLTIMER(IDT_SATSLEEVE_CONNECT_TIMER);
+    m_ePortConnectState = DEFAULT_STATE;
+    m_nATRetryCount = 1;
+    Start_AT_send_recv();
+}
+
+// OnDeviceChange 안에서
+    case DBT_DEVNODES_CHANGED:
+        if (m_ePortConnectState == WAIT_PORT_CONNECT && CheckPort(m_strPort) == TRUE)
+        {
+            OnTargetPortReconnected();
+            return TRUE;
+        }
+        break;
+
+    case DBT_DEVICEARRIVAL:
+        if (pDev == NULL) break;                                     // NULL 확인
+        if (pDev->dbcp_devicetype == DBT_DEVTYP_PORT)
+        {
+            if (m_strPort.CompareNoCase(pDev->dbcp_name) == 0 &&     // 대소문자 무시
+                m_ePortConnectState == WAIT_PORT_CONNECT)
+            {
+                OnTargetPortReconnected();
+            }
+            return TRUE;
+        }
+        break;
+
+    case DBT_DEVICEREMOVECOMPLETE:
+        if (pDev == NULL) break;
+        ... (기존과 동일)
